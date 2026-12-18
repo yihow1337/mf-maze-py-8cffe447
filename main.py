@@ -326,6 +326,9 @@ def main():
             lo = hi + 2
         with open(os.path.join(outd, name[:-3] + '.out'), 'wb') as f:
             f.write(('\n'.join(out) + '\n').encode())
+    # Every answer is written and its file closed: leave at once instead of
+    # paying for the interpreter to tear down each module and buffer.
+    os._exit(0)
 
 
 main()
