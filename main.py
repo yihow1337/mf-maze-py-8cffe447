@@ -55,6 +55,69 @@ def meet(a, b, fa, fb, d, W, stop):
     return -1
 
 
+def hop(a, b, fa, fb, d, W, stop):
+    # The same search for a lattice maze, where rooms sit on every second
+    # row and column and every cell diagonal to a room is a wall: an open
+    # cell between two rooms touches nothing else, so the search steps from
+    # room to room (two moves) and never visits the cells in between.
+    V = W + W
+    while fa:
+        if len(fb) < len(fa):
+            fa, fb = fb, fa
+            a, b = b, a
+        d += 2
+        nf = []
+        ap = nf.append
+        for i in fa:
+            if a[i + 1]:
+                j = i + 2
+                if a[j]:
+                    a[j] = 0
+                    if b[j]:
+                        ap(j)
+                    else:
+                        return d
+            if a[i - 1]:
+                j = i - 2
+                if a[j]:
+                    a[j] = 0
+                    if b[j]:
+                        ap(j)
+                    else:
+                        return d
+            if a[i + W]:
+                j = i + V
+                if a[j]:
+                    a[j] = 0
+                    if b[j]:
+                        ap(j)
+                    else:
+                        return d
+            if a[i - W]:
+                j = i - V
+                if a[j]:
+                    a[j] = 0
+                    if b[j]:
+                        ap(j)
+                    else:
+                        return d
+        fa = nf
+        if d == stop:
+            return a, b, fa, fb
+    return -1
+
+
+def finish(step, a, b, fa, fb, d, W):
+    # Run `step` (meet or hop) to the end. A search still going at 80 moves
+    # is a long one: lists of ints index faster than bytearrays, which then
+    # repays converting them; short searches never pay for it.
+    r = step(a, b, fa, fb, d, W, 80)
+    if r.__class__ is tuple:
+        a, b, fa, fb = r
+        r = step(list(a), list(b), fa, fb, 80, W, 0)
+    return r
+
+
 def dive(g, s, e, W, limit):
     # Goal-directed 0-1 search from s to e. A move that brings us closer to
     # e (in rows + columns) costs 0, any other move costs 1, so the path
@@ -153,33 +216,77 @@ def solve(m):
     W = n + 1
     s = m.find(b'S')
     e = m.find(b'E')
-    h0 = abs(s % W - e % W) + abs(s // W - e // W)
+    sc = s % W
+    dc = abs(sc - e % W)
+    dr = abs(s // W - e // W)
+    h0 = dr + dc
     walls = m.count(b'#')
     if not walls:
         return h0
-    s += W
-    e += W
     # The newline ending each row is the left/right sentinel wall; one
     # padding row above and one below close the grid, so no bounds checks.
     pad = bytes(W)
-    g = pad + m.translate(OPEN) + pad
-    if walls * 5 < len(m) * 2:
-        k = dive(bytearray(g), s, e, W, 2 * h0 + 64)
-        if k == -2:
-            k = dive(bytearray(g), e, s, W, 4 * h0 + 64)
-        if k > -2:
-            return h0 + 2 * k if k >= 0 else -1
+    t = m.translate(OPEN)
+    g = pad + t + pad
     a = bytearray(g)
     b = bytearray(g)
-    a[s] = 0
-    b[e] = 0
-    r = meet(a, b, [s], [e], 0, W, 40)
-    if r.__class__ is tuple:
-        # A long search: lists of ints index faster than bytearrays, which
-        # repays the conversion; short searches never get here.
-        a, b, fa, fb = r
-        r = meet(list(a), list(b), fa, fb, 40, W, 0)
-    return r
+    a[s + W] = 0
+    b[e + W] = 0
+    # A few levels from both ends settle the easy cases at once: S next to
+    # E, or either of them shut inside a small region.
+    r = meet(a, b, [s + W], [e + W], 0, W, 8)
+    if r.__class__ is not tuple:
+        return r
+    if walls * 16 < len(m) * 5:
+        # Sparse walls: try the dive, from S and then from E, on a budget.
+        # When S and E are nearly in line the dive only has to explore a
+        # thin band, so it is given more room there.
+        if dr * 8 < dc or dc * 8 < dr:
+            k = dive(bytearray(g), s + W, e + W, W, 16 * h0 + 64)
+        else:
+            k = dive(bytearray(g), s + W, e + W, W, 2 * h0 + 64)
+            if k == -2:
+                k = dive(bytearray(g), e + W, s + W, W, 4 * h0 + 64)
+        if k > -2:
+            return h0 + 2 * k if k >= 0 else -1
+    # Lattice maze? Look for a row parity and a column parity on which every
+    # cell is a wall (the pillars between rooms). S and E are open, so their
+    # own parity cannot be it.
+    ps = (s // W & 1) * 2 + (sc & 1)
+    pe = (e // W & 1) * 2 + (e % W & 1)
+    for q in (0, 3, 1, 2):
+        if q == ps or q == pe:
+            continue
+        p = q & 1
+        for x in range((q >> 1) * W + p, len(t), W + W):
+            if 1 in t[x:x - p + n:2]:
+                break
+        else:
+            # Pillars found. A cell sharing the pillars' row or column
+            # parity lies between two rooms: start from its open
+            # neighbours (all rooms) and count one move for it. S and E
+            # are more than 8 moves apart here, so the two never collide.
+            a = bytearray(g)
+            b = bytearray(g)
+            i = s + W
+            fa = [i]
+            off = 0
+            if (ps ^ q) != 3:
+                fa = [j for j in (i + 1, i - 1, i + W, i - W) if g[j]]
+                off = 1
+            i = e + W
+            fb = [i]
+            if (pe ^ q) != 3:
+                fb = [j for j in (i + 1, i - 1, i + W, i - W) if g[j]]
+                off += 1
+            for j in fa:
+                a[j] = 0
+            for j in fb:
+                b[j] = 0
+            r = finish(hop, a, b, fa, fb, 0, W)
+            return r + off if r > 0 else r
+    a, b, fa, fb = r
+    return finish(meet, a, b, fa, fb, 8, W)
 
 
 def main():
